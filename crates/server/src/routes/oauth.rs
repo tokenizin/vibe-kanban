@@ -1,6 +1,6 @@
 use api_types::{
     AuthMethodsResponse, HandoffInitRequest, HandoffRedeemRequest, LocalLoginRequest,
-    ProfileResponse, StatusResponse,
+    ProfileResponse, ProviderProfile, StatusResponse,
 };
 use axum::{
     Router,
@@ -18,7 +18,7 @@ use services::services::{
 };
 use sha2::{Digest, Sha256};
 use ts_rs::TS;
-use utils::{assets::config_path, jwt::extract_expiration, response::ApiResponse};
+use utils::{assets::config_path, jwt::{extract_expiration, starguard_user_id_to_uuid, verify_starguard_token}, response::ApiResponse};
 use uuid::Uuid;
 
 use crate::{DeploymentImpl, error::ApiError, runtime::relay_registration};
@@ -89,6 +89,7 @@ pub fn router() -> Router<DeploymentImpl> {
         .route("/auth/status", get(status))
         .route("/auth/token", get(get_token))
         .route("/auth/user", get(get_current_user))
+        .route("/auth/starguard", get(starguard_auth))
 }
 
 async fn auth_methods(
@@ -420,6 +421,113 @@ async fn finalize_login(
     });
 
     Ok(profile)
+}
+
+#[derive(Debug, Deserialize)]
+struct StarguardQuery {
+    starguard_token: String,
+}
+
+/// StarGuard SSO authentication handler.
+/// Verifies a HS256 JWT signed with the shared `AUTH_SECRET`, creates a local
+/// session (credentials + profile cache), and redirects to the kanban UI.
+async fn starguard_auth(
+    State(deployment): State<DeploymentImpl>,
+    Query(query): Query<StarguardQuery>,
+) -> Result<Response<String>, ApiError> {
+    // Verify the StarGuard JWT
+    let claims = verify_starguard_token(&query.starguard_token).map_err(|e| {
+        tracing::error!(err = %e, "StarGuard JWT verification failed");
+        ApiError::Unauthorized
+    })?;
+
+    let user_id = claims
+        .userId
+        .or_else(|| claims.sub.clone())
+        .ok_or_else(|| {
+            tracing::error!("StarGuard JWT missing userId and sub claims");
+            ApiError::Unauthorized
+        })?;
+
+    let uuid = starguard_user_id_to_uuid(&user_id).map_err(|e| {
+        tracing::error!(user_id, err = %e, "StarGuard userId could not be mapped to UUID");
+        ApiError::Unauthorized
+    })?;
+
+    let email = claims.email.clone().unwrap_or_default();
+    let expires_at = claims
+        .exp
+        .and_then(|exp| DateTime::from_timestamp(exp, 0));
+
+    // Save credentials (JWT as both access and refresh token)
+    let credentials = Credentials {
+        access_token: Some(query.starguard_token.clone()),
+        refresh_token: query.starguard_token.clone(),
+        expires_at,
+    };
+
+    deployment
+        .auth_context()
+        .save_credentials(&credentials)
+        .await
+        .map_err(|e| {
+            tracing::error!(?e, "failed to save StarGuard credentials");
+            ApiError::Io(e)
+        })?;
+
+    // Build a profile from the JWT claims and cache it
+    let profile = ProfileResponse {
+        user_id: uuid,
+        username: Some(email.clone()),
+        email,
+        providers: vec![ProviderProfile {
+            provider: "starguard".to_string(),
+            username: None,
+            display_name: None,
+            email: claims.email,
+            avatar_url: None,
+        }],
+    };
+
+    deployment.auth_context().set_profile(profile).await;
+
+    tracing::info!(user_id, "StarGuard SSO login successful");
+
+    // Redirect to the main kanban UI
+    let redirect_body = r#"<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="refresh" content="0;url=/" />
+    <title>Signed In</title>
+    <style>
+      *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: #f2f2f2;
+        color: #333;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .container { text-align: center; padding: 24px; }
+      .title { font-size: 14px; font-weight: 500; color: #0d0d0d; }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <p class="title">Signed in successfully. Redirecting...</p>
+    </div>
+  </body>
+</html>"#;
+
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/html; charset=utf-8")
+        .body(redirect_body.to_string())
+        .unwrap())
 }
 
 fn hash_sha256_hex(input: &str) -> String {

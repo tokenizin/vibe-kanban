@@ -87,6 +87,16 @@ Install dependencies:
 pnpm i
 ```
 
+### Prepare database (SQLx + StarWORLD seed)
+
+```bash
+pnpm run prepare-db
+```
+
+This runs SQLx migrations/query preparation and seeds `dev_assets_seed/db.v2.sqlite` with the **StarWORLD Mainnet Rollout** program (tasks from `docs/starworld/rollout-spreadsheet.xlsx`, gantt phases in `docs/starworld/rollout-gantt.html`, and post-launch operations from `contracts/docs/rollout-operations.md`). The linked contracts repo defaults to `/Users/alexshapiro/contracts`; override with `STARWORLD_CONTRACTS_PATH`.
+
+Use `--skip-seed` to run SQLx prepare only.
+
 ### Running the dev server
 
 ```bash

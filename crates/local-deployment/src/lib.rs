@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use api_types::LoginStatus;
+use api_types::{LoginStatus, ProfileResponse, ProviderProfile};
 use async_trait::async_trait;
 use client_info::ClientInfo;
 use db::DBService;
@@ -36,6 +36,7 @@ use tokio_util::sync::CancellationToken;
 use trusted_key_auth::runtime::TrustedKeyAuthRuntime;
 use utils::{
     assets::{config_path, credentials_path, server_signing_key_path, trusted_keys_path},
+    jwt::{decode_starguard_claims_unverified, starguard_user_id_to_uuid},
     msg_store::MsgStore,
 };
 use uuid::Uuid;
@@ -416,6 +417,34 @@ impl LocalDeployment {
         }
 
         let Ok(client) = self.remote_client() else {
+            // No remote client: try to reconstruct profile from stored StarGuard JWT.
+            if let Some(creds) = self.auth_context.get_credentials().await {
+                if let Ok(claims) = decode_starguard_claims_unverified(&creds.refresh_token) {
+                    let user_id = claims
+                        .userId
+                        .or_else(|| claims.sub.clone())
+                        .and_then(|id| starguard_user_id_to_uuid(&id).ok());
+                    if let Some(uuid) = user_id {
+                        let email = claims.email.clone().unwrap_or_default();
+                        let profile = ProfileResponse {
+                            user_id: uuid,
+                            username: Some(email.clone()),
+                            email,
+                            providers: vec![ProviderProfile {
+                                provider: "starguard".to_string(),
+                                username: None,
+                                display_name: None,
+                                email: claims.email,
+                                avatar_url: None,
+                            }],
+                        };
+                        self.auth_context.set_profile(profile.clone()).await;
+                        return LoginStatus::LoggedIn {
+                            profile: Some(profile),
+                        };
+                    }
+                }
+            }
             return LoginStatus::LoggedOut;
         };
 

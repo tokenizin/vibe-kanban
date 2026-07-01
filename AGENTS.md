@@ -33,7 +33,7 @@ Do not manually edit shared/remote-types.ts, instead edit crates/remote/src/bin/
 - Type checks: `pnpm run check` (frontend + all backend Rust workspaces) and `pnpm run backend:check` (all backend Rust workspaces, including `crates/remote`)
 - Rust tests: `cargo test --workspace`
 - Generate TS types from Rust: `pnpm run generate-types` (or `generate-types:check` in CI)
-- Prepare SQLx (offline): `pnpm run prepare-db`
+- Prepare SQLx (offline) + StarWORLD rollout seed: `pnpm run prepare-db` (seeds `dev_assets_seed/db.v2.sqlite` from `docs/starworld/` and `contracts/docs/rollout-operations.md`; set `STARWORLD_CONTRACTS_PATH` to override the linked contracts repo)
 - Prepare SQLx (remote package, postgres): `pnpm run remote:prepare-db`
 - Local NPX build: `pnpm run build:npx` then `pnpm pack` in `npx-cli/`
 - Format code: `pnpm run format` (runs `cargo fmt` for all backend Rust workspaces + web-core/web Prettier)
